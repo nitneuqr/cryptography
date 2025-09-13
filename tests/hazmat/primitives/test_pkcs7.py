@@ -1030,23 +1030,12 @@ class TestPKCS7Verify:
 
     @pytest.fixture(name="certificate")
     def fixture_certificate(self, backend) -> x509.Certificate:
-        return load_vectors_from_file(
-            os.path.join("pkcs7", "ca.pem"),
-            loader=lambda pemfile: x509.load_pem_x509_certificate(
-                pemfile.read()
-            ),
-            mode="rb",
-        )
+        return build_pkcs7_certificate()
 
     @pytest.fixture(name="private_key")
     def fixture_private_key(self, backend) -> types.PrivateKeyTypes:
-        return load_vectors_from_file(
-            os.path.join("pkcs7", "ca_key.pem"),
-            lambda pemfile: serialization.load_pem_private_key(
-                pemfile.read(), None, unsafe_skip_rsa_key_validation=True
-            ),
-            mode="rb",
-        )
+        _, key = _load_cert_key()
+        return key
 
     def test_not_a_cert(self, backend):
         with pytest.raises(TypeError):
@@ -1152,21 +1141,6 @@ class TestPKCS7Verify:
         # Verification
         with pytest.raises(ValueError):
             pkcs7.pkcs7_verify_der(signature)
-
-    def test_pkcs7_verify_der_ecdsa_certificate(self, backend, data):
-        # Getting an ECDSA certificate
-        certificate, private_key = _load_cert_key()
-
-        # Signature
-        builder = (
-            pkcs7.PKCS7SignatureBuilder()
-            .set_data(data)
-            .add_signer(certificate, private_key, hashes.SHA256())
-        )
-        signature = builder.sign(serialization.Encoding.DER, [])
-
-        # Verification with another certificate
-        pkcs7.pkcs7_verify_der(signature)
 
     def test_pkcs7_verify_invalid_signature(
         self, backend, data, certificate, private_key
