@@ -153,89 +153,84 @@ def _load_cert_key():
     return cert, key
 
 
+def build_pkcs7_certificate(
+    ca: bool = False,
+    digital_signature: bool = True,
+    usages: typing.Optional[typing.List[ObjectIdentifier]] = None,
+) -> x509.Certificate:
+    """
+    This static method is a helper to build certificates allowing us
+    to test all cases in PKCS#7 certificate verification.
+    """
+    # Load the standard certificate and private key
+    certificate, private_key = _load_cert_key()
+
+    # Basic certificate builder
+    certificate_builder = (
+        x509.CertificateBuilder()
+        .serial_number(certificate.serial_number)
+        .subject_name(certificate.subject)
+        .issuer_name(certificate.issuer)
+        .public_key(private_key.public_key())
+        .not_valid_before(certificate.not_valid_before)
+        .not_valid_after(certificate.not_valid_after)
+    )
+
+    # Add AuthorityKeyIdentifier extension
+    aki = x509.AuthorityKeyIdentifier(
+        b"\xfc\xeb\xb4\xd8\x12\xf2\xc9=\x99\xc3<g\xf4}7}\xe6\x13\xed\xfa",
+        None,
+        None,
+    )
+    certificate_builder = certificate_builder.add_extension(
+        aki,
+        critical=False,
+    )
+
+    # Add SubjectAlternativeName extension
+    san = x509.SubjectAlternativeName([x509.RFC822Name("example@example.com")])
+    certificate_builder = certificate_builder.add_extension(
+        san,
+        critical=True,
+    )
+
+    # Add BasicConstraints extension
+    bc_extension = x509.BasicConstraints(ca=ca, path_length=None)
+    certificate_builder = certificate_builder.add_extension(
+        bc_extension, False
+    )
+
+    # Add KeyUsage extension
+    ku_extension = x509.KeyUsage(
+        digital_signature=digital_signature,
+        content_commitment=False,
+        key_encipherment=True,
+        data_encipherment=True,
+        key_agreement=True,
+        key_cert_sign=True,
+        crl_sign=True,
+        encipher_only=False,
+        decipher_only=False,
+    )
+    certificate_builder = certificate_builder.add_extension(ku_extension, True)
+
+    # Add valid ExtendedKeyUsage extension
+    usages = usages or [ExtendedKeyUsageOID.EMAIL_PROTECTION]
+    certificate_builder = certificate_builder.add_extension(
+        x509.ExtendedKeyUsage(usages), True
+    )
+
+    # Build the certificate
+    return certificate_builder.sign(
+        private_key, certificate.signature_hash_algorithm, None
+    )
+
+
 class TestPKCS7VerifyCertificate:
-    @staticmethod
-    def build_pkcs7_certificate(
-        ca: bool = False,
-        digital_signature: bool = True,
-        usages: typing.Optional[typing.List[ObjectIdentifier]] = None,
-    ) -> x509.Certificate:
-        """
-        This static method is a helper to build certificates allowing us
-        to test all cases in PKCS#7 certificate verification.
-        """
-        # Load the standard certificate and private key
-        certificate, private_key = _load_cert_key()
-
-        # Basic certificate builder
-        certificate_builder = (
-            x509.CertificateBuilder()
-            .serial_number(certificate.serial_number)
-            .subject_name(certificate.subject)
-            .issuer_name(certificate.issuer)
-            .public_key(private_key.public_key())
-            .not_valid_before(certificate.not_valid_before)
-            .not_valid_after(certificate.not_valid_after)
-        )
-
-        # Add AuthorityKeyIdentifier extension
-        aki = x509.AuthorityKeyIdentifier(
-            b"\xfc\xeb\xb4\xd8\x12\xf2\xc9=\x99\xc3<g\xf4}7}\xe6\x13\xed\xfa",
-            None,
-            None,
-        )
-        certificate_builder = certificate_builder.add_extension(
-            aki,
-            critical=False,
-        )
-
-        # Add SubjectAlternativeName extension
-        san = x509.SubjectAlternativeName(
-            [
-                x509.RFC822Name("example@example.com"),
-            ]
-        )
-        certificate_builder = certificate_builder.add_extension(
-            san,
-            critical=True,
-        )
-
-        # Add BasicConstraints extension
-        bc_extension = x509.BasicConstraints(ca=ca, path_length=None)
-        certificate_builder = certificate_builder.add_extension(
-            bc_extension, False
-        )
-
-        # Add KeyUsage extension
-        ku_extension = x509.KeyUsage(
-            digital_signature=digital_signature,
-            content_commitment=False,
-            key_encipherment=True,
-            data_encipherment=True,
-            key_agreement=True,
-            key_cert_sign=True,
-            crl_sign=True,
-            encipher_only=False,
-            decipher_only=False,
-        )
-        certificate_builder = certificate_builder.add_extension(
-            ku_extension, True
-        )
-
-        # Add valid ExtendedKeyUsage extension
-        usages = usages or [ExtendedKeyUsageOID.EMAIL_PROTECTION]
-        certificate_builder = certificate_builder.add_extension(
-            x509.ExtendedKeyUsage(usages), True
-        )
-
-        # Build the certificate
-        return certificate_builder.sign(
-            private_key, certificate.signature_hash_algorithm, None
-        )
-
     def test_verify_pkcs7_certificate(self):
+        """Test verification of a valid certificate."""
         # Prepare the parameters
-        certificate = self.build_pkcs7_certificate()
+        certificate = build_pkcs7_certificate()
         ca_policy, ee_policy = pkcs7.pkcs7_x509_extension_policies()
 
         # Verify the certificate
@@ -256,8 +251,13 @@ class TestPKCS7VerifyCertificate:
         ],
     )
     def test_verify_invalid_pkcs7_certificate(self, arguments: dict):
+        """
+        Test verification of various invalid certificates. We are building the
+        certificates during the test (using build_pkcs7_certificate) to avoid
+        having to store multiple static certificates.
+        """
         # Prepare the parameters
-        certificate = self.build_pkcs7_certificate(**arguments)
+        certificate = build_pkcs7_certificate(**arguments)
 
         # Verify the certificate
         self.verify_invalid_pkcs7_certificate(certificate)
@@ -279,6 +279,12 @@ class TestPKCS7VerifyCertificate:
         "filename", ["non-ascii-san.pem", "ascii-san.pem"]
     )
     def test_verify_pkcs7_certificate_wrong_san(self, filename):
+        """
+        Test verification of various invalid certificates. In this test, we
+        cannot build the invalid certificates because cryptography will
+        raise an error. So we need to create the certificates beforehand and
+        store them as static files.
+        """
         # Read a certificate with an invalid SAN
         pkcs7_certificate = load_vectors_from_file(
             os.path.join("pkcs7", filename),
